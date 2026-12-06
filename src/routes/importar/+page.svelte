@@ -8,10 +8,10 @@
   import { dejarFactura } from "$lib/facturas/pendiente";
   import {
     listarCuentas, listarImportaciones, importacionPorHuella, deshacerImportacion, listarCategorias,
-    crearImportacion, insertarMovimientos, huellasExistentes, candidatosCruce, enlazarMovimiento,
+    crearImportacion, insertarMovimientos, huellasExistentes, candidatosCruce, registradosDeCuenta, enlazarMovimiento,
     convertirEnTransferencia, listarReglas, historialCategorias, guardarRegla, normalizarPatron,
     listarPlantillas, eliminarPlantilla, type Plantilla,
-    type Cuenta, type Importacion, type Categoria, type MovimientoImport,
+    type Cuenta, type Importacion, type Categoria, type MovimientoImport, type Registrado,
   } from "$lib/datos";
   import { leerDocumento, tipoArchivo, huellaArchivo, ClaveRequerida, type Documento, type TipoArchivo } from "$lib/importar/documento";
   import { todosLosFormatos, detectar, formatoPorId } from "$lib/importar/bancos";
@@ -24,7 +24,7 @@
   import type { Lectura } from "$lib/importar/lectores";
   import { proponerFilas, huellas, type FilaImport } from "$lib/importar/propuesta";
   import { crearCategorizador } from "$lib/importar/categorizar";
-  import { cruzar } from "$lib/importar/cruce";
+  import { cruzar, cercanos, enlazable, estadoDe, diasEntre, type EstadoFila } from "$lib/importar/cruce";
 
   type Estado = "inicio" | "leyendo" | "clave" | "listo";
 
@@ -58,6 +58,11 @@
     }
   }
   let estado = $state<Estado>("inicio");
+
+  // Comparar el extracto con lo que ya tienes registrado.
+  let registrados = $state<Registrado[]>([]);
+  let abierta = $state<string | null>(null);
+  let filtro = $state<"todos" | "nuevos" | "registrados">("todos");
   let error = $state("");
   let aviso = $state("");
 
@@ -126,6 +131,36 @@
   const elegidas = $derived(filas.filter((f) => f.incluir));
   const transferSinCuenta = $derived(elegidas.filter((f) => f.tipo === "transferencia" && !f.contraparteId).length);
   const todas = $derived(filas.length > 0 && filas.every((f) => f.incluir || f.existe));
+  const huellasArchivo = $derived(new Set(filas.map((f) => f.huella)));
+  const usados = $derived(new Set(filas.flatMap((f) => (f.cruce ? [f.cruce.txId] : []))));
+  const estados = $derived(new Map<string, EstadoFila>(
+    filas.map((f) => [f.huella, estadoDe(f, registrados, cuenta?.id ?? 0, huellasArchivo, usados)]),
+  ));
+  const conteo = $derived.by(() => {
+    const c = { nuevo: 0, revisar: 0, existe: 0, enlazado: 0, omitido: 0 };
+    for (const e of estados.values()) c[e]++;
+    return c;
+  });
+  const visibles = $derived(filas.filter((f) => {
+    const e = estados.get(f.huella);
+    if (filtro === "nuevos") return e === "nuevo" || e === "revisar";
+    if (filtro === "registrados") return e === "existe" || e === "enlazado";
+    return true;
+  }));
+
+  /** «Es este»: la fila es ese movimiento que ya tenías; no se importa y se le anota la huella. */
+  function enlazarCon(f: FilaImport, t: Registrado) {
+    f.cruce = { accion: "enlazar", txId: t.id, cuentaId: null };
+    f.incluir = false;
+    f.nota = `Ya registrado a mano (${fechaCorta(t.fecha)})`;
+    abierta = null;
+  }
+  function quitarEnlace(f: FilaImport) {
+    f.cruce = null; f.incluir = true; f.nota = null;
+  }
+  const signoDe = (t: Registrado) =>
+    t.tipo === "ingreso" || (t.tipo === "transferencia" && t.cuenta_destino_id === cuentaId) ? "+" : "−";
+
   const categoriasOrdenadas = $derived.by(() => {
     const padres = categorias.filter((c) => !c.padre_id);
     return padres.flatMap((p) => [
@@ -138,7 +173,7 @@
   let consultaLectura = 0;
   $effect(() => {
     const d = doc, f = formato, c = cuenta, cs = cuentas;
-    lectura = null; filas = []; errorLectura = "";
+    lectura = null; filas = []; errorLectura = ""; registrados = []; abierta = null; filtro = "todos";
     if (!d || !f || !c) return;
     const id = ++consultaLectura;
     (async () => {
@@ -146,15 +181,17 @@
         const l = f.leer(d);
         if (!l.movimientos.length) { errorLectura = `No se encontraron movimientos con el formato ${f.nombre}. ¿Es el formato correcto?`; return; }
         const hs = huellas(c.id, l);
-        const [existentes, reglas, hist, candidatos] = await Promise.all([
+        const [existentes, reglas, hist, candidatos, regs] = await Promise.all([
           huellasExistentes(hs), listarReglas(), historialCategorias(),
           l.desde && l.hasta ? candidatosCruce(l.desde, l.hasta, l.movimientos.map((m) => m.monto)) : Promise.resolve([]),
+          l.desde && l.hasta ? registradosDeCuenta(c.id, l.desde, l.hasta) : Promise.resolve([]),
         ]);
         if (id !== consultaLectura) return;
         const tipoDe = (cid: number) => categorias.find((x) => x.id === cid)?.tipo;
         const nuevas = proponerFilas(l, c, cs, existentes, hs, crearCategorizador(reglas, hist, tipoDe));
         cruzar(nuevas, c, candidatos, cs);
         lectura = l;
+        registrados = regs;
         filas = nuevas;
       } catch (e) {
         errorLectura = e instanceof Error ? e.message : String(e);
@@ -531,6 +568,22 @@
         </p>
       {/if}
 
+      <div class="resumen-import">
+        <p>
+          <strong>{filas.length} movimientos:</strong>
+          <span class="n-nuevo">{conteo.nuevo + conteo.revisar} {conteo.nuevo + conteo.revisar === 1 ? "nuevo" : "nuevos"}</span>
+          · <span class="n-ya">{conteo.existe} ya {conteo.existe === 1 ? "registrado" : "registrados"}</span>
+          {#if conteo.enlazado} · <span class="n-enl">{conteo.enlazado} {conteo.enlazado === 1 ? "enlazado" : "enlazados"}</span> con los tuyos{/if}
+          {#if conteo.omitido} · <span class="caption">{conteo.omitido} sin importar</span>{/if}
+          {#if conteo.revisar} · <span class="n-rev">{conteo.revisar} por revisar</span>{/if}
+        </p>
+        <div class="cf-seg" role="group" aria-label="Filtrar movimientos">
+          <button aria-pressed={filtro === "todos"} onclick={() => (filtro = "todos")}>Todos</button>
+          <button aria-pressed={filtro === "nuevos"} onclick={() => (filtro = "nuevos")}>Nuevos</button>
+          <button aria-pressed={filtro === "registrados"} onclick={() => (filtro = "registrados")}>Ya registrados</button>
+        </div>
+      </div>
+
       <div class="tabla" role="table" aria-label="Movimientos del extracto">
         <div class="fila cab" role="row">
           <span role="columnheader"><input type="checkbox" checked={todas} onchange={alternarTodas} aria-label="Seleccionar todos" /></span>
@@ -540,14 +593,25 @@
           <span role="columnheader">Categoría / cuenta</span>
           <span role="columnheader" class="der">Monto</span>
         </div>
-        {#each filas as f (f.huella)}
+        {#each visibles as f (f.huella)}
+          {@const est = estados.get(f.huella)}
           <div class="fila" class:apagada={!f.incluir} class:no-cuadra={f.cuadra === false} role="row">
             <span role="cell"><input type="checkbox" bind:checked={f.incluir} disabled={f.existe} aria-label="Incluir {f.comercio}" /></span>
             <span role="cell" class="caption">{fechaCorta(f.fecha)}</span>
             <span role="cell" class="comercio">
               <input class="en-linea" bind:value={f.comercio} aria-label="Comercio" />
               <span class="caption desc" title={f.descripcion}>{f.descripcion}</span>
-              {#if f.nota}<span class="cf-chip cf-chip--sm {f.existe || f.cruce ? 'cf-chip--brand' : 'cf-chip--warn-80'}">{f.nota}</span>{/if}
+              <span class="estado">
+                {#if est === "nuevo"}<span class="cf-chip cf-chip--sm cf-chip--brand">Nuevo</span>{/if}
+                {#if est === "revisar"}<span class="cf-chip cf-chip--sm cf-chip--warn-80" title="Hay algo registrado con el mismo monto en esos días">Revisar</span>{/if}
+                {#if f.nota}<span class="cf-chip cf-chip--sm {f.existe || f.cruce ? 'cf-chip--brand' : 'cf-chip--warn-80'}">{f.nota}</span>{/if}
+                {#if !f.existe}
+                  <button class="cf-btn cf-btn--ghost ver-reg" aria-expanded={abierta === f.huella}
+                    onclick={() => (abierta = abierta === f.huella ? null : f.huella)}>
+                    <Icono nombre="ojo" />{abierta === f.huella ? "Ocultar registrado" : "Ver registrado"}
+                  </button>
+                {/if}
+              </span>
               {#if f.cuadra === false}<span class="cf-chip cf-chip--sm cf-chip--over-100">No cuadra con el saldo</span>{/if}
             </span>
             <span role="cell">
@@ -579,6 +643,36 @@
               {pesos(f.monto, f.tipo === "ingreso" ? "+" : f.tipo === "egreso" ? "−" : undefined)}
             </span>
           </div>
+          {#if abierta === f.huella && cuenta}
+            {@const cerca = cercanos(f, registrados, cuenta.id)}
+            <div class="panel-reg" role="region" aria-label="Lo que ya tienes registrado cerca de esta fecha">
+              <div class="panel-cab">
+                <strong>Lo que ya tienes en {cuenta.nombre}</strong>
+                <span class="caption">±3 días de «{f.comercio}» · {fechaCorta(f.fecha)} · {pesos(f.monto)}</span>
+              </div>
+              {#each cerca as t (t.id)}
+                {@const igual = t.monto === f.monto}
+                {@const dif = Math.round(diasEntre(t.fecha, f.fecha))}
+                {@const mio = f.cruce?.txId === t.id}
+                <div class="reg" class:igual>
+                  <span class="reg-txt">
+                    <span>{fechaCorta(t.fecha)} · {t.comercio || t.notas || "Sin descripción"}
+                      <span class="caption">({t.huella ? "importado" : t.tipo === "transferencia" ? "transferencia" : "a mano"})</span></span>
+                    {#if igual}<span class="caption pista">Mismo monto · {dif === 0 ? "el mismo día" : `${dif} ${dif === 1 ? "día" : "días"} de diferencia`}</span>{/if}
+                  </span>
+                  <span class="reg-monto">{pesos(t.monto, signoDe(t))}</span>
+                  {#if mio}
+                    <button class="cf-btn cf-btn--secondary" onclick={() => quitarEnlace(f)}>Quitar enlace</button>
+                  {:else if igual && enlazable(t) && !usados.has(t.id) && !f.cruce}
+                    <button class="cf-btn cf-btn--primary" onclick={() => enlazarCon(f, t)}>Es este</button>
+                  {/if}
+                </div>
+              {:else}
+                <p class="caption">No tienes nada registrado cerca de esta fecha en {cuenta.nombre}. Si es un movimiento nuevo, déjalo marcado.</p>
+              {/each}
+              <p class="caption">«Es este» no importa la fila: se queda tu movimiento y se anota que ya está en el extracto.</p>
+            </div>
+          {/if}
         {/each}
       </div>
     {:else}
@@ -709,6 +803,27 @@
   .validacion { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border-radius: var(--r-md); background: var(--warn-90-soft); }
   .validacion.ok { background: var(--income-soft); }
   .validacion ul { margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 18px; color: var(--ink); }
+  .resumen-import {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap;
+    padding: var(--space-3) var(--space-4); border-radius: var(--r-lg); background: var(--glass-2); box-shadow: var(--shadow-1);
+  }
+  .resumen-import p { margin: 0; font-size: 14px; line-height: 22px; color: var(--ink); }
+  .n-nuevo { color: var(--primary-text); font-weight: 600; }
+  .n-ya { color: var(--income); font-weight: 600; }
+  .n-enl { color: var(--saving); font-weight: 600; }
+  .n-rev { color: var(--warn-80); font-weight: 600; }
+  .estado { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .ver-reg { height: 28px; padding: 0 8px; font-size: 12px; }
+  .panel-reg {
+    display: flex; flex-direction: column; gap: var(--space-2); margin: 4px 0 8px 40px; padding: var(--space-4);
+    border-radius: var(--r-lg); background: var(--glass-3); box-shadow: var(--shadow-2);
+  }
+  .panel-cab { display: flex; flex-direction: column; gap: 2px; }
+  .reg { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-3); align-items: center; padding: 8px 12px; border-radius: var(--r-md); background: var(--track); }
+  .reg.igual { background: var(--warn-80-soft); }
+  .reg-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; }
+  .reg-txt .pista { color: var(--warn-80); }
+  .reg-monto { font-weight: 600; font-variant-numeric: tabular-nums; }
   .tabla { display: flex; flex-direction: column; }
   .fila {
     display: grid; grid-template-columns: 28px 72px minmax(0, 1fr) 150px 200px 130px;

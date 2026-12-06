@@ -74,7 +74,7 @@ export async function datosResumen(personaId: number, persona: string, o: Opcion
     progreso: prestado ? abonado / prestado : 0, abonado: pesos(abonado), prestado: pesos(prestado),
     filas: visibles.map((p) => fila(p, o)),
     abonos: o.abonos
-      ? movs.filter((m) => m.tipo === "abono" && deActivos.has(m.prestamo_id)).map((m) => ({ fecha: larga(m.fecha), monto: pesos(m.monto, "+") }))
+      ? movs.filter((m) => (m.tipo === "abono" || m.tipo === "especie") && deActivos.has(m.prestamo_id)).map((m) => ({ fecha: larga(m.fecha), monto: pesos(m.monto, "+") }))
       : [],
     pago,
   };

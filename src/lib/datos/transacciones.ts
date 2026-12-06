@@ -52,6 +52,8 @@ export async function listarTransacciones(f: FiltroTx = {}): Promise<Transaccion
        CASE WHEN t.cdt_origen_id IS NOT NULL THEN 'CDT ' || ko.nombre
             WHEN t.cajita_origen_id IS NOT NULL THEN 'Cajita ' || jo.nombre
             WHEN t.prestamo_origen_id IS NOT NULL THEN po.persona
+            -- Abono en especie: no salió de tu cuenta, lo pagó la persona.
+            WHEN t.prestamo_especie_id IS NOT NULL THEN 'Pagó ' || pz.persona
             ELSE c.nombre END AS cuenta_nombre,
        c.tipo AS cuenta_tipo, c.moneda AS cuenta_moneda,
        CASE WHEN t.cdt_origen_id IS NOT NULL OR t.cajita_origen_id IS NOT NULL OR t.prestamo_origen_id IS NOT NULL THEN c.nombre
@@ -61,7 +63,7 @@ export async function listarTransacciones(f: FiltroTx = {}): Promise<Transaccion
             ELSE d.nombre END AS cuenta_destino_nombre,
        CASE WHEN t.cdt_origen_id IS NOT NULL OR t.cajita_origen_id IS NOT NULL OR t.prestamo_origen_id IS NOT NULL
                  OR t.prestamo_destino_id IS NOT NULL THEN c.moneda ELSE d.moneda END AS cuenta_destino_moneda,
-       COALESCE(pd.persona_id, po.persona_id, pp.persona_id) AS prestamo_persona_id,
+       COALESCE(pd.persona_id, po.persona_id, pz.persona_id, pp.persona_id) AS prestamo_persona_id,
        (t.cdt_destino_id IS NOT NULL OR t.cdt_origen_id IS NOT NULL
         OR t.cajita_destino_id IS NOT NULL OR t.cajita_origen_id IS NOT NULL) AS es_inversion,
        k.nombre AS categoria_nombre, k.icono AS categoria_icono, k.color AS categoria_color,
@@ -81,6 +83,8 @@ export async function listarTransacciones(f: FiltroTx = {}): Promise<Transaccion
      LEFT JOIN (SELECT p.id, p.persona_id, pe.nombre AS persona FROM prestamos p JOIN personas pe ON pe.id = p.persona_id) po
        ON po.id = t.prestamo_origen_id
      LEFT JOIN prestamos pp ON pp.id = t.prestamo_perdido_id
+     LEFT JOIN (SELECT p.id, p.persona_id, pe.nombre AS persona FROM prestamos p JOIN personas pe ON pe.id = p.persona_id) pz
+       ON pz.id = t.prestamo_especie_id
      LEFT JOIN categorias k ON k.id = t.categoria_id
      WHERE ${where}
      ORDER BY t.fecha DESC, t.id DESC

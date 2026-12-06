@@ -3,6 +3,8 @@
 //  · Abono: transferencia persona → cuenta (prestamo_origen_id); suma a la cuenta, no es ingreso.
 //  · Dar por perdido: egreso por lo pendiente (prestamo_perdido_id); es gasto, pero no toca el saldo
 //    de la cuenta (la plata ya había salido con el préstamo).
+//  · Abono en especie («Pagó algo por mí»): egreso con categoría (prestamo_especie_id). Cuenta como abono
+//    y como gasto tuyo, pero no toca el saldo de ninguna cuenta (la plata nunca pasó por ellas).
 // Patrimonio suma «Te deben» = lo pendiente de los préstamos activos.
 import { db } from "$lib/db";
 import { hoy } from "$lib/formato";
@@ -58,7 +60,7 @@ export interface PrestamoNuevo {
   cuenta_origen_id: number | null;
 }
 
-export type TipoMovPrestamo = "prestamo" | "abono" | "perdido";
+export type TipoMovPrestamo = "prestamo" | "abono" | "especie" | "perdido";
 
 export interface MovimientoPrestamo {
   id: number;
@@ -68,6 +70,8 @@ export interface MovimientoPrestamo {
   monto: number;
   cuenta_id: number;
   cuenta: string;
+  /** Abono en especie: lo que pagó (el comercio del egreso). */
+  detalle: string | null;
 }
 
 // ---------- Personas ----------
@@ -151,7 +155,8 @@ const SQL_PRESTAMOS = `
 SELECT p.id, p.uid, p.persona_id, pe.nombre AS persona, p.monto, p.fecha, p.fecha_acordada, p.descripcion,
        p.cuenta_origen_id, p.perdido_en, p.gasto_grupal_id,
        (SELECT g.descripcion FROM gastos_grupales g WHERE g.id = p.gasto_grupal_id) AS gasto_grupal,
-       COALESCE((SELECT SUM(t.monto) FROM transacciones t WHERE t.prestamo_origen_id = p.id), 0) AS abonado,
+       COALESCE((SELECT SUM(t.monto) FROM transacciones t
+                 WHERE t.prestamo_origen_id = p.id OR t.prestamo_especie_id = p.id), 0) AS abonado,
        COALESCE((SELECT SUM(t.monto) FROM transacciones t WHERE t.prestamo_perdido_id = p.id), 0) AS perdido
 FROM prestamos p JOIN personas pe ON pe.id = p.persona_id
 WHERE p.usuario_id = $1`;
@@ -196,7 +201,8 @@ export async function obtenerPrestamo(id: number, dia = hoy()): Promise<Prestamo
 export async function totalTeDeben(): Promise<number> {
   const [f] = await (await db()).select<{ total: number }[]>(
     `SELECT COALESCE(SUM(MAX(0, p.monto
-       - COALESCE((SELECT SUM(t.monto) FROM transacciones t WHERE t.prestamo_origen_id = p.id), 0)
+       - COALESCE((SELECT SUM(t.monto) FROM transacciones t
+                   WHERE t.prestamo_origen_id = p.id OR t.prestamo_especie_id = p.id), 0)
        - COALESCE((SELECT SUM(t.monto) FROM transacciones t WHERE t.prestamo_perdido_id = p.id), 0))), 0) AS total
      FROM prestamos p WHERE p.usuario_id = $1 AND p.perdido_en IS NULL`, [U]);
   return f.total;
@@ -211,10 +217,12 @@ export async function movimientosPrestamo(filtro: { prestamoId?: number; persona
   return (await db()).select<MovimientoPrestamo[]>(
     `SELECT t.id, p.id AS prestamo_id,
             CASE WHEN t.prestamo_destino_id IS NOT NULL THEN 'prestamo'
-                 WHEN t.prestamo_origen_id IS NOT NULL THEN 'abono' ELSE 'perdido' END AS tipo,
-            t.fecha, t.monto, t.cuenta_id, c.nombre AS cuenta
+                 WHEN t.prestamo_origen_id IS NOT NULL THEN 'abono'
+                 WHEN t.prestamo_especie_id IS NOT NULL THEN 'especie' ELSE 'perdido' END AS tipo,
+            t.fecha, t.monto, t.cuenta_id, c.nombre AS cuenta,
+            CASE WHEN t.prestamo_especie_id IS NOT NULL THEN t.comercio END AS detalle
      FROM transacciones t
-     JOIN prestamos p ON p.id = COALESCE(t.prestamo_destino_id, t.prestamo_origen_id, t.prestamo_perdido_id)
+     JOIN prestamos p ON p.id = COALESCE(t.prestamo_destino_id, t.prestamo_origen_id, t.prestamo_especie_id, t.prestamo_perdido_id)
      JOIN cuentas c ON c.id = t.cuenta_id
      WHERE p.usuario_id = $1${donde}
      ORDER BY t.fecha DESC, t.id DESC`, params);
@@ -326,12 +334,13 @@ export async function editarPrestamo(id: number, p: PrestamoNuevo, cuotas: Cuota
   avisarCambio();
 }
 
-/** Borra el préstamo con todos sus movimientos (salida, abonos y perdido) y su plan. */
+/** Borra el préstamo con todos sus movimientos (salida, abonos —también en especie— y perdido) y su plan. */
 export async function eliminarPrestamo(id: number): Promise<void> {
   const conexion = await db();
   await conexion.execute(
     `DELETE FROM transacciones WHERE usuario_id = $2
-       AND (prestamo_destino_id = $1 OR prestamo_origen_id = $1 OR prestamo_perdido_id = $1)`, [id, U]);
+       AND (prestamo_destino_id = $1 OR prestamo_origen_id = $1 OR prestamo_especie_id = $1
+            OR prestamo_perdido_id = $1)`, [id, U]);
   await conexion.execute("DELETE FROM prestamo_cuotas WHERE prestamo_id = $1", [id]);
   await conexion.execute("DELETE FROM prestamos WHERE id = $1 AND usuario_id = $2", [id, U]);
   avisarCambio();
@@ -353,14 +362,46 @@ export async function abonarPrestamo(id: number, cuentaId: number, monto: number
   avisarCambio();
 }
 
-/** Cuenta para anotar el egreso de «perdido»: la del préstamo; si no tiene, la principal (no toca su saldo). */
-async function cuentaParaPerdido(p: Prestamo): Promise<number> {
+/** Cuenta donde se anota un egreso que no toca saldos («perdido» o abono en especie): la del préstamo;
+ *  si no tiene, la principal. */
+async function cuentaParaAnotar(p: Prestamo): Promise<number> {
   if (p.cuenta_origen_id != null) return p.cuenta_origen_id;
   const [c] = await (await db()).select<{ id: number }[]>(
     `SELECT id FROM cuentas WHERE usuario_id = $1 AND archivada = 0 AND moneda = 'COP'
      ORDER BY principal DESC, id LIMIT 1`, [U]);
   if (!c) throw new Error("Crea primero una cuenta en pesos.");
   return c.id;
+}
+
+/**
+ * Abono en especie («Pagó algo por mí»): la persona pagó algo tuyo. Baja lo pendiente como un abono y queda
+ * como gasto tuyo en `categoriaId` (presupuestos y reportes), sin tocar el saldo de ninguna cuenta.
+ */
+export async function abonarEnEspecie(
+  id: number,
+  { monto, categoriaId, descripcion, fecha = hoy() }: { monto: number; categoriaId: number | null; descripcion: string; fecha?: string },
+): Promise<void> {
+  validarMonto(monto);
+  validarFecha(fecha, "fecha");
+  const que = descripcion.trim().replace(/\s+/g, " ");
+  if (!que) throw new Error("Escribe qué pagó.");
+  if (que.length > 80) throw new Error("La descripción es muy larga (máximo 80 caracteres).");
+  const p = await obtenerPrestamo(id);
+  if (p.perdido_en) throw new Error("Este préstamo está dado por perdido: deshazlo antes de registrar abonos.");
+  if (monto > p.calculo.pendiente) throw new Error("El abono no puede ser mayor que lo pendiente.");
+  if (fecha < p.fecha) throw new Error("El abono no puede ser antes del préstamo.");
+  const conexion = await db();
+  if (categoriaId != null) {
+    const [k] = await conexion.select<{ tipo: string }[]>(
+      "SELECT tipo FROM categorias WHERE id = $1 AND usuario_id = $2", [categoriaId, U]);
+    if (!k) throw new Error("La categoría no existe.");
+    if (k.tipo !== "egreso") throw new Error("Elige una categoría de gastos.");
+  }
+  await conexion.execute(
+    `INSERT INTO transacciones (usuario_id, fecha, monto, tipo, cuenta_id, categoria_id, prestamo_especie_id, comercio, notas)
+     VALUES ($1, $2, $3, 'egreso', $4, $5, $6, $7, $8)`,
+    [U, fecha, monto, await cuentaParaAnotar(p), categoriaId, id, que, `Lo pagó ${p.persona} (abono de «Me deben»)`]);
+  avisarCambio();
 }
 
 /** Lo pendiente pasa a ser un gasto (egreso sin categoría) y deja de sumar en «Te deben». */
@@ -373,7 +414,7 @@ export async function darPorPerdido(id: number, fecha = hoy()): Promise<void> {
   await conexion.execute(
     `INSERT INTO transacciones (usuario_id, fecha, monto, tipo, cuenta_id, prestamo_perdido_id, comercio)
      VALUES ($1, $2, $3, 'egreso', $4, $5, $6)`,
-    [U, fecha, p.calculo.pendiente, await cuentaParaPerdido(p), id, `Préstamo perdido · ${p.persona}`]);
+    [U, fecha, p.calculo.pendiente, await cuentaParaAnotar(p), id, `Préstamo perdido · ${p.persona}`]);
   await conexion.execute("UPDATE prestamos SET perdido_en = $1 WHERE id = $2 AND usuario_id = $3", [fecha, id, U]);
   avisarCambio();
 }

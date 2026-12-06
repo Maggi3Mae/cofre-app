@@ -6,6 +6,7 @@ const U = 1; // usuario único por ahora
 // Movimiento neto de la cuenta: ingresos − egresos − transferencias que salen + las que entran.
 // Retiros de un CDT o cajita (cdt_origen_id / cajita_origen_id) y abonos de un préstamo (prestamo_origen_id) entran a cuenta_id.
 // El egreso de un préstamo perdido (prestamo_perdido_id) no toca el saldo: la plata ya había salido con el préstamo.
+// Tampoco el abono en especie (prestamo_especie_id): lo pagó la otra persona; la plata no pasó por tus cuentas.
 // Débito/efectivo/inversión: saldo = inicial + neto.
 // Crédito (deuda en positivo): deuda = inicial − neto → compras la suben; pagos y devoluciones la bajan.
 const SQL_CUENTAS = `
@@ -14,7 +15,8 @@ SELECT c.*,
     COALESCE((SELECT SUM(CASE WHEN t.tipo = 'ingreso' OR t.cdt_origen_id IS NOT NULL OR t.cajita_origen_id IS NOT NULL
                                 OR t.prestamo_origen_id IS NOT NULL
                               THEN t.monto ELSE -t.monto END)
-              FROM transacciones t WHERE t.cuenta_id = c.id AND t.prestamo_perdido_id IS NULL), 0)
+              FROM transacciones t WHERE t.cuenta_id = c.id
+                AND t.prestamo_perdido_id IS NULL AND t.prestamo_especie_id IS NULL), 0)
   + COALESCE((SELECT SUM(COALESCE(t.monto_destino, t.monto)) FROM transacciones t
               WHERE t.cuenta_destino_id = c.id AND t.tipo = 'transferencia'), 0)
   ) AS saldo,

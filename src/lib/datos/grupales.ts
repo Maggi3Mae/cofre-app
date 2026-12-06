@@ -70,14 +70,14 @@ export async function egresoParaDividir(id: number): Promise<EgresoDivisible> {
     tipo: string; moneda: string; grupal: number | null; prestamo: number | null; cuotas: number | null;
   })[]>(
     `SELECT t.id, t.fecha, t.monto, t.cuenta_id, t.categoria_id, t.comercio, t.tipo, c.moneda,
-            t.gasto_grupal_id AS grupal, t.prestamo_perdido_id AS prestamo,
+            t.gasto_grupal_id AS grupal, COALESCE(t.prestamo_perdido_id, t.prestamo_especie_id) AS prestamo,
             (SELECT cc.num_cuotas FROM compras_credito cc WHERE cc.transaccion_id = t.id) AS cuotas
      FROM transacciones t JOIN cuentas c ON c.id = t.cuenta_id
      WHERE t.id = $1 AND t.usuario_id = $2`, [id, U]);
   if (!t) throw new Error("El movimiento ya no existe.");
   if (t.tipo !== "egreso") throw new Error("Solo se pueden dividir egresos.");
   if (t.grupal != null) throw new Error("Este gasto ya está dividido.");
-  if (t.prestamo != null) throw new Error("Este egreso es un préstamo perdido; no se puede dividir.");
+  if (t.prestamo != null) throw new Error("Este egreso es de «Me deben» (perdido o pagado por otra persona); no se puede dividir.");
   if (t.moneda !== "COP") throw new Error("Por ahora solo se dividen gastos en pesos.");
   if ((t.cuotas ?? 1) > 1) throw new Error("Las compras a cuotas no se pueden dividir.");
   return { id: t.id, fecha: t.fecha, monto: t.monto, cuenta_id: t.cuenta_id, categoria_id: t.categoria_id, comercio: t.comercio };

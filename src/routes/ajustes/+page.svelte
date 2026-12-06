@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { getVersion } from "@tauri-apps/api/app";
   import Icono from "$lib/Icono.svelte";
   import {
     leerNombre, guardarAjuste, leerTrm, guardarTrmManual, leerTrmInfo, actualizarTrm, leerTrmAuto, guardarTrmAuto, type TrmInfo, leerCorreo, guardarCorreo, CORREO_VACIO, type AjustesCorreo,
@@ -196,6 +197,10 @@
         : esWindows ? "Windows no dio permiso para notificaciones. Actívalo en Configuración → Sistema → Notificaciones → Cofre." : "macOS no dio permiso para notificaciones. Actívalo en Ajustes del Sistema → Notificaciones → Cofre.";
     }, 5000);
   }
+
+  /** Versión instalada (la de tauri.conf.json), para saber si una actualización quedó puesta. */
+  let version = $state("");
+  getVersion().then((v) => (version = v)).catch(() => {});
 </script>
 
 {#if pantalla.celular}
@@ -395,7 +400,10 @@
 {/if}
 {/if}
 
+{#if version}<p class="version">Cofre {version}</p>{/if}
+
 <style>
+  .version { margin: var(--space-2) 0 var(--space-4); text-align: center; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .tema-m { display: flex; }
   .tema-m button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
   .tema-m :global(.cf-icon) { width: 16px; height: 16px; }

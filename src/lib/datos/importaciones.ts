@@ -149,6 +149,24 @@ export async function candidatosCruce(desde: string, hasta: string, montos: numb
   );
 }
 
+/** Lo que ya tienes en una cuenta (a mano o importado) entre dos fechas, para compararlo con un extracto. */
+export interface Registrado {
+  id: number; fecha: string; monto: number; tipo: "ingreso" | "egreso" | "transferencia";
+  cuenta_id: number; cuenta_destino_id: number | null; huella: string | null; huella_par: string | null;
+  comercio: string | null; notas: string | null;
+}
+
+export async function registradosDeCuenta(cuentaId: number, desde: string, hasta: string): Promise<Registrado[]> {
+  return (await db()).select<Registrado[]>(
+    `SELECT t.id, t.fecha, t.monto, t.tipo, t.cuenta_id, t.cuenta_destino_id, t.huella, t.huella_par, t.comercio, t.notas
+     FROM transacciones t
+     WHERE t.usuario_id = $1 AND (t.cuenta_id = $2 OR t.cuenta_destino_id = $2)
+       AND t.fecha BETWEEN date($3, '-4 days') AND date($4, '+4 days')
+     ORDER BY t.fecha, t.id`,
+    [U, cuentaId, desde, hasta],
+  );
+}
+
 /** El movimiento ya existía: se le anota la huella del extracto para no volver a proponerlo. */
 export async function enlazarMovimiento(txId: number, huella: string, importacionId: number): Promise<void> {
   await (await db()).execute(

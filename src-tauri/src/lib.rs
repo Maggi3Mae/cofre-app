@@ -95,6 +95,11 @@ pub fn run() {
         description: "recurrentes",
         sql: include_str!("../migrations/0015_recurrentes.sql"),
         kind: MigrationKind::Up,
+    }, Migration {
+        version: 16,
+        description: "abono_especie",
+        sql: include_str!("../migrations/0016_abono_especie.sql"),
+        kind: MigrationKind::Up,
     }];
 
     tauri::Builder::default()

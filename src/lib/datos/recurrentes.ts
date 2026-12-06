@@ -240,7 +240,7 @@ export async function sugerenciasSuscripcion(): Promise<SugerenciaSuscripcion[]>
       `SELECT t.fecha, t.monto, t.comercio, t.cuenta_id, t.categoria_id, t.recurrente_id
        FROM transacciones t
        WHERE t.usuario_id = $1 AND t.tipo = 'egreso' AND t.fecha >= $2 AND t.comercio IS NOT NULL AND trim(t.comercio) <> ''
-         AND t.gasto_grupal_id IS NULL AND t.prestamo_perdido_id IS NULL
+         AND t.gasto_grupal_id IS NULL AND t.prestamo_perdido_id IS NULL AND t.prestamo_especie_id IS NULL
          AND NOT EXISTS (SELECT 1 FROM compras_credito cc WHERE cc.transaccion_id = t.id AND cc.num_cuotas > 1)`,
       [U, motor.sumarDias(dia, -215)]),
     conexion.select<{ nombre: string; comercio: string | null }[]>("SELECT nombre, comercio FROM recurrentes WHERE usuario_id = $1", [U]),

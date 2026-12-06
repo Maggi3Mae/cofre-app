@@ -52,7 +52,7 @@ export const TABLAS: Tabla[] = [
       cuenta_id: "cuentas", cuenta_destino_id: "cuentas", categoria_id: "categorias",
       cajita_destino_id: "cajitas", cajita_origen_id: "cajitas", cdt_destino_id: "cdts", cdt_origen_id: "cdts",
       importacion_id: "importaciones", importacion_par_id: "importaciones",
-      prestamo_destino_id: "prestamos", prestamo_origen_id: "prestamos", prestamo_perdido_id: "prestamos",
+      prestamo_destino_id: "prestamos", prestamo_origen_id: "prestamos", prestamo_perdido_id: "prestamos", prestamo_especie_id: "prestamos",
       gasto_grupal_id: "gastos_grupales", recurrente_id: "recurrentes",
     },
     naturales: [["usuario_id", "huella"], ["usuario_id", "huella_par"], ["usuario_id", "cufe"]],

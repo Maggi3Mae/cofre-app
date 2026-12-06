@@ -66,7 +66,10 @@ jobs:
   # APK de Android firmado con la llave PÚBLICA de Cofre (no la personal), guardada en los Secrets del repo:
   #   ANDROID_KEYSTORE_BASE64 (el .jks en base64), ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
   # Se compila aquí para que el APK no lleve rutas ni nombres del computador de nadie.
+  # Espera a «compilar»: ese trabajo crea el borrador de la Release y, si Android termina antes,
+  # «gh release upload» falla con «release not found» (pasó en la v1.1.1).
   android:
+    needs: compilar
     if: github.repository == 'Maggi3Mae/cofre-app'
     runs-on: ubuntu-latest
     steps:

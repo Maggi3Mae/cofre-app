@@ -7,7 +7,8 @@
   import { fechaLarga } from "$lib/inversiones/fechas";
   import { fechaCorta } from "$lib/periodo";
   import {
-    abonarPrestamo, darPorPerdido, deshacerPerdido, eliminarPrestamo, type Prestamo, type Cuenta,
+    abonarPrestamo, abonarEnEspecie, darPorPerdido, deshacerPerdido, eliminarPrestamo, listarCategorias,
+    type Prestamo, type Cuenta, type Categoria,
   } from "$lib/datos";
 
   let { prestamo, cuentas, editar, listo }: {
@@ -34,6 +35,11 @@
   });
   let monto = $state("");
   let cuenta = $state<number | null>(null);
+  /** «¿Cómo te pagó?»: a una cuenta, o pagando algo tuyo (abono en especie, no toca saldos). */
+  let forma = $state<"cuenta" | "especie">("cuenta");
+  let que = $state("");
+  let categoriaId = $state<number | null>(null);
+  let categorias = $state<Categoria[]>([]);
   let fecha = $state(hoy());
   let error = $state("");
 
@@ -50,6 +56,10 @@
       const sugerido = k.atrasado || (proxima ? proxima.monto - proxima.abonado : k.pendiente);
       monto = montoEditable(Math.min(sugerido, k.pendiente));
       cuenta = destinos.find((c) => c.principal)?.id ?? destinos[0]?.id ?? null;
+      forma = destinos.length ? "cuenta" : "especie";
+      que = "";
+      categoriaId = null;
+      listarCategorias().then((cs) => (categorias = cs.filter((c) => c.tipo === "egreso"))).catch(() => {});
     }
   }
 
@@ -58,9 +68,11 @@
     error = "";
     const v = leerMonto(monto);
     if (!v) return void (error = "Escribe un monto válido.");
-    if (cuenta == null) return void (error = "Elige a qué cuenta entra.");
+    if (forma === "cuenta" && cuenta == null) return void (error = "Elige a qué cuenta entra.");
+    if (forma === "especie" && !que.trim()) return void (error = "Escribe qué pagó.");
     try {
-      await abonarPrestamo(prestamo.id, cuenta, v, fecha);
+      if (forma === "cuenta") await abonarPrestamo(prestamo.id, cuenta!, v, fecha);
+      else await abonarEnEspecie(prestamo.id, { monto: v, categoriaId, descripcion: que, fecha });
       const restante = k.pendiente - v;
       listo(restante > 0
         ? `${prestamo.persona} abonó ${pesos(v)}. Faltan ${pesos(restante)}.`
@@ -139,16 +151,39 @@
   {#if modo === "abonar"}
     <form class="confirmar" onsubmit={abonar}>
       <span class="etiqueta">Registrar abono</span>
+      <div class="cf-seg forma" role="group" aria-label="¿Cómo te pagó?">
+        <button type="button" aria-pressed={forma === "cuenta"} disabled={!destinos.length} onclick={() => (forma = "cuenta")}>Entró a una cuenta</button>
+        <button type="button" aria-pressed={forma === "especie"} onclick={() => (forma = "especie")}>Pagó algo por mí</button>
+      </div>
+      {#if forma === "especie"}
+        <div class="campos dos">
+          <label class="campo">
+            <span class="cf-field"><input bind:value={que} maxlength="80" placeholder="Qué pagó (ej. Mercado en D1)" aria-label="Qué pagó" /></span>
+          </label>
+          <span class="cf-field">
+            <select bind:value={categoriaId} aria-label="Categoría del gasto">
+              <option value={null}>Sin categoría</option>
+              {#each categorias as c (c.id)}<option value={c.id}>{c.padre_id != null ? "   · " : ""}{c.nombre}</option>{/each}
+            </select>
+          </span>
+        </div>
+      {/if}
       <div class="campos">
         <CampoMonto bind:valor={monto} requerido etiqueta="Monto" />
-        <span class="cf-field">
-          <select bind:value={cuenta} aria-label="Entra a">
-            {#each destinos as c (c.id)}<option value={c.id}>{c.nombre}</option>{/each}
-          </select>
-        </span>
+        {#if forma === "cuenta"}
+          <span class="cf-field">
+            <select bind:value={cuenta} aria-label="Entra a">
+              {#each destinos as c (c.id)}<option value={c.id}>{c.nombre}</option>{/each}
+            </select>
+          </span>
+        {/if}
         <CampoFecha bind:valor={fecha} min={prestamo.fecha} etiqueta="Fecha del abono" />
       </div>
-      <span class="caption">Máximo {pesos(k.pendiente)}. Suma a la cuenta; no es un ingreso.</span>
+      <span class="caption">
+        Máximo {pesos(k.pendiente)}.
+        {forma === "cuenta" ? "Suma a la cuenta; no es un ingreso."
+          : "Baja lo que te debe y queda como gasto tuyo en esa categoría. No toca el saldo de ninguna cuenta."}
+      </span>
       <div class="acciones">
         <button type="button" class="cf-btn cf-btn--ghost" onclick={() => (modo = "")}>Cancelar</button>
         <button type="submit" class="cf-btn cf-btn--primary">Abonar</button>
@@ -180,7 +215,7 @@
   {:else}
     <footer class="acciones pie">
       {#if k.estado === "activo"}
-        <button class="cf-btn cf-btn--primary abonar" onclick={() => abrir("abonar")} disabled={!destinos.length}><Icono nombre="mas" />Abonar</button>
+        <button class="cf-btn cf-btn--primary abonar" onclick={() => abrir("abonar")}><Icono nombre="mas" />Abonar</button>
       {:else if k.estado === "perdido"}
         <button class="cf-btn cf-btn--secondary abonar"
           onclick={() => ejecutar(() => deshacerPerdido(prestamo.id), "El préstamo volvió a estar activo.")}><Icono nombre="deshacer" />Deshacer perdido</button>
@@ -222,7 +257,13 @@
   .confirmar .etiqueta { font-size: 13px; font-weight: 600; color: var(--primary-text); }
   .confirmar .acciones { justify-content: flex-end; }
   .campos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+  .campos.dos { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .campos .campo { display: flex; flex-direction: column; min-width: 0; }
+  .campos input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: 400 14px/20px var(--font-sans); color: var(--ink); }
+  .forma { display: flex; align-self: flex-start; }
+  :global(html.celular) .forma { align-self: stretch; }
+  :global(html.celular) .forma button { flex: 1; }
   .campos select { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: 400 14px/20px var(--font-sans); color: var(--ink); }
   .peligro { color: var(--expense); }
-  @media (max-width: 760px) { .campos { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .campos, .campos.dos { grid-template-columns: 1fr; } }
 </style>

@@ -163,7 +163,8 @@
   }
 
   const inicial = (n: string) => n.trim().charAt(0).toUpperCase();
-  const textoMov = { prestamo: "Préstamo a", abono: "Abono de", perdido: "Préstamo perdido ·" } as const;
+  const textoMov = { prestamo: "Préstamo a", abono: "Abono de", especie: "Pagó por ti", perdido: "Préstamo perdido ·" } as const;
+  const esAbono = (t: string) => t === "abono" || t === "especie";
 </script>
 
 {#snippet tarjetaPersona(p: Persona)}
@@ -250,17 +251,17 @@
     <section class="cf-glass cf-card historial" aria-label="Historial de movimientos">
       {#each historial as m (m.id)}
         <div class="mov">
-          <span class="cf-tile {m.tipo === 'abono' ? 'cf-tile--income' : m.tipo === 'perdido' ? 'cf-tile--expense' : 'cf-tile--brand'} mini">
-            <Icono nombre={m.tipo === "abono" ? "ingreso" : "egreso"} />
+          <span class="cf-tile {esAbono(m.tipo) ? 'cf-tile--income' : m.tipo === 'perdido' ? 'cf-tile--expense' : 'cf-tile--brand'} mini">
+            <Icono nombre={esAbono(m.tipo) ? "ingreso" : "egreso"} />
           </span>
           <span class="mov-texto">
-            <b>{textoMov[m.tipo]} {persona.nombre}</b>
+            <b>{m.tipo === "especie" ? `${persona.nombre} pagó por ti` : `${textoMov[m.tipo]} ${persona.nombre}`}</b>
             <span class="caption">
-              {fechaCorta(m.fecha)} · {m.tipo === "abono" ? `a ${m.cuenta}` : m.tipo === "prestamo" ? `desde ${m.cuenta}` : "pasó a gasto"}
+              {fechaCorta(m.fecha)} · {m.tipo === "abono" ? `a ${m.cuenta}` : m.tipo === "especie" ? m.detalle : m.tipo === "prestamo" ? `desde ${m.cuenta}` : "pasó a gasto"}
             </span>
           </span>
-          <b class:cf-amt-income={m.tipo === "abono"} class:cf-amt-expense={m.tipo === "perdido"}>
-            {m.tipo === "abono" ? pesos(m.monto, "+") : pesos(m.monto, "−")}
+          <b class:cf-amt-income={esAbono(m.tipo)} class:cf-amt-expense={m.tipo === "perdido"}>
+            {esAbono(m.tipo) ? pesos(m.monto, "+") : pesos(m.monto, "−")}
           </b>
         </div>
       {/each}

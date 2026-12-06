@@ -3,7 +3,7 @@
 //    desde el extracto de la otra cuenta). No se importa; se anota su huella.
 //  · «convertir»: en otra cuenta hay un egreso/ingreso importado con el mismo monto en sentido contrario
 //    y cara de transferencia (Bre-B, pago de tarjeta…). Se unen en una sola transferencia.
-import type { Candidato, Cuenta } from "$lib/datos";
+import type { Candidato, Cuenta, Registrado } from "$lib/datos";
 import { fechaCorta } from "$lib/periodo";
 import type { FilaImport } from "./propuesta";
 
@@ -60,4 +60,42 @@ export function cruzar(filas: FilaImport[], cuenta: Cuenta, candidatos: Candidat
       f.nota = `Transferencia ${cargo ? "hacia" : "desde"} ${nombre(par.cuenta_id)}: se une con «${par.comercio ?? par.notas ?? "movimiento"}» del ${fechaCorta(par.fecha)}`;
     }
   }
+}
+
+// ---------- Comparar con lo que ya está registrado ----------
+
+export const diasEntre = dias;
+
+/** ¿Este movimiento registrado puede ser el de la fila (mismo lado de la cuenta y misma clase)? */
+const mismoLado = (t: Registrado, f: FilaImport, cuentaId: number) => {
+  const cargo = f.sentido === "cargo";
+  if (t.tipo === "transferencia") return cargo ? t.cuenta_id === cuentaId : t.cuenta_destino_id === cuentaId;
+  return t.cuenta_id === cuentaId && t.tipo === (cargo ? "egreso" : "ingreso");
+};
+
+/** Lo registrado cerca de la fila (±3 días, mismo lado de la cuenta), lo más cercano primero. */
+export function cercanos(f: FilaImport, registrados: Registrado[], cuentaId: number): Registrado[] {
+  return registrados
+    .filter((t) => dias(t.fecha, f.fecha) <= VENTANA_DIAS && mismoLado(t, f, cuentaId))
+    .sort((a, b) => dias(a.fecha, f.fecha) - dias(b.fecha, f.fecha) || a.id - b.id);
+}
+
+/** Se puede enlazar con un clic: lo registraste a mano (sin huella de extracto) y no está ya unido. */
+export const enlazable = (t: Registrado) => t.huella == null && t.huella_par == null;
+
+export type EstadoFila = "existe" | "enlazado" | "revisar" | "nuevo" | "omitido";
+
+/**
+ * Estado de una fila para el resumen y los chips. «Revisar»: no se unió sola, pero hay algo registrado
+ * con el mismo monto en esos días (otro movimiento no usado por otra fila ni ya importado en este extracto).
+ */
+export function estadoDe(f: FilaImport, registrados: Registrado[], cuentaId: number, huellasArchivo: Set<string>, usados: Set<number>): EstadoFila {
+  if (f.existe) return "existe";
+  if (f.cruce?.accion === "enlazar") return "enlazado";
+  if (!f.incluir) return "omitido";
+  if (f.cruce) return "nuevo";
+  const parecido = cercanos(f, registrados, cuentaId).some(
+    (t) => t.monto === f.monto && !usados.has(t.id) && t.huella_par == null && !(t.huella && huellasArchivo.has(t.huella)),
+  );
+  return parecido ? "revisar" : "nuevo";
 }
